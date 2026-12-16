@@ -47,6 +47,9 @@ jobs:
       - name: Run transform regression tests
         run: pnpm run test:substore-transform
 
+      - name: Run QuickJS error regression tests
+        run: node --test scripts/test-quickjs-errors.mjs
+
       - name: Install backend dependencies
         run: pnpm run install:backend
 

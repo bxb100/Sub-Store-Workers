@@ -112,6 +112,25 @@ function isThenable(x) {
     return !!x && (typeof x === 'object' || typeof x === 'function') && typeof x.then === 'function';
 }
 
+function formatErrorReason(reason) {
+    if (reason instanceof Error) return reason.message || reason.name;
+    if (reason === null || typeof reason !== 'object') return String(reason);
+    try {
+        return JSON.stringify(reason) ?? 'Unserializable error object';
+    } catch {
+        return typeof reason.message === 'string' ? reason.message : 'Unserializable error object';
+    }
+}
+
+function quickJsError(vm, handle, stage) {
+    try {
+        const reason = formatErrorReason(vm.dump(handle));
+        return new Error(`QuickJS ${stage}: ${reason}`);
+    } finally {
+        handle.dispose();
+    }
+}
+
 function isSafePathSegment(seg) {
     if (!seg) return false;
     if (seg === '__proto__' || seg === 'prototype' || seg === 'constructor') return false;
@@ -348,7 +367,7 @@ async function runScriptOnce({
                     h.dispose();
                 })
                 .catch((err) => {
-                    const h = vm.newString(err?.message || String(err));
+                    const h = vm.newString(formatErrorReason(err));
                     deferred.reject(h);
                     h.dispose();
                 });
@@ -367,9 +386,7 @@ async function runScriptOnce({
     // Install prelude (proxies + Buffer polyfill)
     const preludeResult = vm.evalCode(buildPreludeSource());
     if (preludeResult.error) {
-        const msg = vm.dump(preludeResult.error);
-        preludeResult.error.dispose();
-        throw new Error(`QuickJS prelude failed: ${msg}`);
+        throw quickJsError(vm, preludeResult.error, 'prelude failed');
     }
     preludeResult.value.dispose();
 
@@ -404,7 +421,7 @@ async function runScriptOnce({
                             hv.dispose();
                         })
                         .catch((err) => {
-                            const he = vm.newError(err?.message || String(err));
+                            const he = vm.newError(formatErrorReason(err));
                             deferred.reject(he);
                             he.dispose();
                         });
@@ -436,7 +453,7 @@ async function runScriptOnce({
                         hv.dispose();
                     })
                     .catch((err) => {
-                        const he = vm.newString(err?.message || String(err));
+                        const he = vm.newString(formatErrorReason(err));
                         deferred.reject(he);
                         he.dispose();
                     });
@@ -527,9 +544,7 @@ return ${name};
 
     const wrapperEval = vm.evalCode(wrapperSource);
     if (wrapperEval.error) {
-        const msg = vm.dump(wrapperEval.error);
-        wrapperEval.error.dispose();
-        throw new Error(`QuickJS compile failed: ${msg}`);
+        throw quickJsError(vm, wrapperEval.error, 'compile failed');
     }
     const wrapperFn = wrapperEval.value;
 
@@ -563,9 +578,7 @@ return ${name};
     for (const h of qjsCallArgs) h.dispose();
 
     if (callResult.error) {
-        const msg = vm.dump(callResult.error);
-        callResult.error.dispose();
-        throw new Error(`QuickJS script threw: ${msg}`);
+        throw quickJsError(vm, callResult.error, 'script threw');
     }
 
     const resultHandle = callResult.value;
@@ -584,13 +597,7 @@ return ${name};
             if (runtime.hasPendingJob()) {
                 const r = runtime.executePendingJobs();
                 if (r && r.error) {
-                    const msg = vm.dump(r.error);
-                    try {
-                        r.error.dispose();
-                    } catch {
-                        // ignore
-                    }
-                    throw new Error(`QuickJS executePendingJobs error: ${msg}`);
+                    throw quickJsError(vm, r.error, 'executePendingJobs error');
                 }
                 continue;
             }
@@ -600,9 +607,7 @@ return ${name};
         }
 
         if (state.type === 'rejected') {
-            const msg = vm.dump(state.error);
-            state.error.dispose();
-            throw new Error(`QuickJS promise rejected: ${msg}`);
+            throw quickJsError(vm, state.error, 'promise rejected');
         }
 
         // fulfilled
