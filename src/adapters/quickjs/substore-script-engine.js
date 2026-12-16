@@ -6,6 +6,7 @@
  */
 
 import { debug, warn } from '../../utils/logger.js';
+import { scriptDiagnostics } from './script-diagnostics.js';
 
 let quickJsModuleLoaderPromise = null;
 
@@ -122,10 +123,12 @@ function formatErrorReason(reason) {
     }
 }
 
-function quickJsError(vm, handle, stage) {
+function quickJsError(vm, handle, stage, wrapper, original) {
     try {
-        const reason = formatErrorReason(vm.dump(handle));
-        return new Error(`QuickJS ${stage}: ${reason}`);
+        const path = globalThis.__substore_get_active_context__?.()?.request?.path;
+        const { reason, frame } = scriptDiagnostics(vm.dump(handle), wrapper, original, path);
+        const message = `QuickJS ${stage}: ${formatErrorReason(reason)}`;
+        return new Error(frame ? `${message}\n${frame}` : message);
     } finally {
         handle.dispose();
     }
@@ -309,6 +312,7 @@ globalThis.__BufferPolyfill__ = BufferPolyfill;
 async function runScriptOnce({
     name,
     script,
+    originalScript,
     $arguments,
     $options,
     $substore,
@@ -542,34 +546,35 @@ return ${name};
 })
 `;
 
-    const wrapperEval = vm.evalCode(wrapperSource);
+    const scriptError = (handle, stage) => quickJsError(vm, handle, stage, wrapperSource, originalScript);
+    const wrapperEval = vm.evalCode(wrapperSource, 'substore-wrapper.js');
     if (wrapperEval.error) {
-        throw quickJsError(vm, wrapperEval.error, 'compile failed');
+        throw scriptError(wrapperEval.error, 'compile failed');
     }
     const wrapperFn = wrapperEval.value;
 
     const qjsRequire = vm.undefined;
 
-    const fnHandle = vm.unwrapResult(
-        vm.callFunction(
-            wrapperFn,
-            vm.undefined,
-            qjsArguments,
-            qjsOptions,
-            qjsSubstore,
-            lodashProxy,
-            proxyUtilsProxy,
-            yamlProxy,
-            BufferPolyfill,
-            b64dProxy,
-            b64eProxy,
-            domainResolversProxy,
-            cacheProxy,
-            flowUtilsProxy,
-            produceArtifactProxy,
-            qjsRequire,
-        ),
+    const initialized = vm.callFunction(
+        wrapperFn,
+        vm.undefined,
+        qjsArguments,
+        qjsOptions,
+        qjsSubstore,
+        lodashProxy,
+        proxyUtilsProxy,
+        yamlProxy,
+        BufferPolyfill,
+        b64dProxy,
+        b64eProxy,
+        domainResolversProxy,
+        cacheProxy,
+        flowUtilsProxy,
+        produceArtifactProxy,
+        qjsRequire,
     );
+    if (initialized.error) throw scriptError(initialized.error, 'initialization failed');
+    const fnHandle = initialized.value;
 
     const qjsCallArgs = callArgs.map((v) => nativeToQuickJsHandle(vm, v));
     const callResult = vm.callFunction(fnHandle, vm.undefined, ...qjsCallArgs);
@@ -578,7 +583,7 @@ return ${name};
     for (const h of qjsCallArgs) h.dispose();
 
     if (callResult.error) {
-        throw quickJsError(vm, callResult.error, 'script threw');
+        throw scriptError(callResult.error, 'script threw');
     }
 
     const resultHandle = callResult.value;
@@ -597,7 +602,7 @@ return ${name};
             if (runtime.hasPendingJob()) {
                 const r = runtime.executePendingJobs();
                 if (r && r.error) {
-                    throw quickJsError(vm, r.error, 'executePendingJobs error');
+                    throw scriptError(r.error, 'executePendingJobs error');
                 }
                 continue;
             }
@@ -607,7 +612,7 @@ return ${name};
         }
 
         if (state.type === 'rejected') {
-            throw quickJsError(vm, state.error, 'promise rejected');
+            throw scriptError(state.error, 'promise rejected');
         }
 
         // fulfilled
@@ -666,6 +671,7 @@ export function ensureSubStoreQuickJsScriptEngineInstalled({
     globalThis[GLOBAL_CREATE_DYNAMIC_FUNCTION] = ({
         name,
         script,
+        originalScript = script,
         $arguments,
         $options,
         $substore,
@@ -715,6 +721,7 @@ export function ensureSubStoreQuickJsScriptEngineInstalled({
             return await runScriptOnce({
                 name,
                 script: normalizedScript,
+                originalScript,
                 $arguments,
                 $options,
                 $substore,

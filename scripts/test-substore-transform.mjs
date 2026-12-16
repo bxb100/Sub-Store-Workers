@@ -324,6 +324,32 @@ export const trailing = 42;`;
     assert.equal((await importModule(output)).trailing, 42);
 });
 
+test('shortcut templates pass the original script alongside the generated function', () => {
+    const source = `function createDynamicFunction(name, script, $arguments, $options) {}
+function shortcut(script, $arguments, $options) {
+    return createDynamicFunction(
+        'operator',
+        \`async function operator() {
+            \${script}
+        }\`,
+        $arguments,
+        $options,
+    );
+}`;
+    const output = transformFixture(source, '/workspace/sub-store/backend/src/core/proxy-utils/processors/index.js');
+    const script = 'throw new Error("test");';
+    const result = runInNewContext(`${output}\nshortcut(script)`, {
+        script,
+        __substore_workers_createDynamicFunction__: options => options,
+        getFlowField: null, getFlowHeaders: null, parseFlowHeaders: null, flowTransfer: null,
+        validCheck: null, getRmainingDays: null, normalizeFlowHeader: null, $: null, lodash: null,
+        ProxyUtils: null, DOMAIN_RESOLVERS: null, scriptResourceCache: null, produceArtifact: null,
+    });
+    assert.equal(result.originalScript, script);
+    assert.match(result.script, /async function operator/);
+    assert.ok(result.script.includes(script));
+});
+
 test('fingerprinting preserves lowercase s in wrapped PEM data and keeps upstream exports', async () => {
     const source = `import rs from 'jsrsasign';
 export function generateFingerprint(caStr) { return rs.pemtohex(caStr); }

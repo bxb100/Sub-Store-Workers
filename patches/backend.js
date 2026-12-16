@@ -45,6 +45,7 @@ export function patchProcessors(contents, fail) {
     return factory({
         name,
         script,
+        originalScript,
         $arguments,
         $options,
         $substore: $,
@@ -56,7 +57,17 @@ export function patchProcessors(contents, fail) {
         produceArtifact,
     });
 }`;
-    return replaceFunctionBody(contents, 'createDynamicFunction', ['name', 'script', '$arguments', '$options'], replacement, fail);
+    contents = replaceFunctionBody(contents, 'createDynamicFunction', ['name', 'script', '$arguments', '$options'], replacement, fail);
+    // Shortcut templates interpolate the same source in several execution branches.
+    contents = contents.replace(
+        /(\bcreateDynamicFunction\(\s*['"]\w+['"]\s*,\s*`[^`]*\$\{script\}[^`]*`\s*,\s*\$arguments\s*,\s*\$options)(?=\s*,?\s*\))/g,
+        '$1, script',
+    );
+    return replaceRequired(contents,
+        /function createDynamicFunction\(name, script, \$arguments, \$options\)/,
+        'function createDynamicFunction(name, script, $arguments, $options, originalScript = script)',
+        fail,
+    );
 }
 
 export function patchFingerprint(contents, fail) {
