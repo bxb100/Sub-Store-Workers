@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -22,14 +23,18 @@ export function tryNodeBuiltin(load) {
 }
 `;
 
-function transformFixture(source, id) {
-    const plugin = subStoreTransformPlugin();
-    const result = plugin.transform.call({
-        error(message) {
-            throw new Error(String(message));
-        },
-    }, source, id);
-    return result?.code ?? source;
+const context = {
+    error(message) {
+        throw new Error(String(message));
+    },
+};
+
+function transformFixture(source, id, plugin = subStoreTransformPlugin()) {
+    return plugin.transform.call(context, source, id)?.code ?? source;
+}
+
+function importModule(code) {
+    return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
 function loadRuntimeGetter(moduleName, globals) {
@@ -125,15 +130,7 @@ export class OpenAPI {
 }
 
 function transformOpenApi(isSurgeDeclaration) {
-    const plugin = subStoreTransformPlugin();
-    const context = {
-        error(message) {
-            throw new Error(String(message));
-        },
-    };
-    const result = plugin.transform.call(context, openApiFixture(isSurgeDeclaration), OPEN_API_ID);
-    assert.ok(result, 'expected open-api.js to be transformed');
-    return result.code;
+    return transformFixture(openApiFixture(isSurgeDeclaration), OPEN_API_ID);
 }
 
 for (const [name, declaration] of [
@@ -151,30 +148,44 @@ for (const [name, declaration] of [
 }
 
 test('requires open-api.js to contain the patched isSurge invariant', () => {
-    const plugin = subStoreTransformPlugin();
-    const context = {
-        error(message) {
-            throw new Error(String(message));
-        },
-    };
-
     assert.throws(
-        () => plugin.transform.call(context, openApiFixture(''), OPEN_API_ID),
-        /isSurge 未被固定为 true/,
+        () => transformOpenApi(''),
+        /open-api\.js expected isSurge = true/,
     );
 });
 
-test('download wrapper preserves options across deduplicated calls', () => {
-    const plugin = subStoreTransformPlugin();
-    const context = {
-        error(message) {
-            throw new Error(String(message));
-        },
-    };
-    const result = plugin.transform.call(context, DOWNLOAD_FIXTURE, DOWNLOAD_ID);
-    assert.ok(result, 'expected download.js to be transformed');
+test('Peggy precompilation preserves named exports and parser callbacks', async () => {
+    const source = `import peggy from 'peggy';
+import { Buffer } from 'node:buffer';
 
-    const output = result.code;
+const grammars = String.raw\`
+start = value:$(.+) { return options.setLoonInterfaceOption(value); }
+\`;
+
+export function setLoonInterfaceOption(value) {
+    return { interface: Buffer.from(value).toString().trim() };
+}
+
+let parser;
+export default function getParser() {
+    if (!parser) {
+        const generated = peggy.generate(grammars);
+        parser = { parse: input => generated.parse(input, { setLoonInterfaceOption }) };
+    }
+    return parser;
+}
+`;
+    const output = transformFixture(source, '/workspace/sub-store/backend/src/core/proxy-utils/parsers/peggy/loon.js');
+    assert.doesNotMatch(output, /from ['"]peggy['"]|peggy\.generate|String\.raw/);
+
+    const { default: getParser, setLoonInterfaceOption } = await importModule(output);
+    assert.deepEqual(setLoonInterfaceOption(' en0 '), { interface: 'en0' });
+    assert.deepEqual(getParser().parse(' en1 '), { interface: 'en1' });
+    assert.equal(getParser(), getParser());
+});
+
+test('download wrapper preserves options across deduplicated calls', () => {
+    const output = transformFixture(DOWNLOAD_FIXTURE, DOWNLOAD_ID);
     const forwardingCall = '__download_impl__(rawUrl, ua, timeout, customProxy, skipCustomCache, awaitCustomCache, noCache, preprocess, options)';
     assert.match(output, /export default async function download\([\s\S]*?preprocess,\n    options = \{\},\n\) \{/);
     assert.equal(output.split(forwardingCall).length - 1, 2);
@@ -190,17 +201,7 @@ test('download wrapper preserves options across deduplicated calls', () => {
 });
 
 test('download wrapper coalesces only behaviorally equivalent concurrent calls', async () => {
-    const plugin = subStoreTransformPlugin();
-    const context = {
-        error(message) {
-            throw new Error(String(message));
-        },
-    };
-    const result = plugin.transform.call(context, DOWNLOAD_FIXTURE, DOWNLOAD_ID);
-    assert.ok(result, 'expected download.js to be transformed');
-
-    const moduleUrl = `data:text/javascript;base64,${Buffer.from(result.code).toString('base64')}`;
-    const transformed = await import(moduleUrl);
+    const transformed = await importModule(transformFixture(DOWNLOAD_FIXTURE, DOWNLOAD_ID));
     const previousGetActiveContext = globalThis.__substore_get_active_context__;
     const previousInflightTasks = globalThis.__sub_store_workers_inflight_tasks__;
     globalThis.__substore_get_active_context__ = () => ({ user: { id: 'transform-test-user' } });
@@ -243,16 +244,7 @@ test('nanoid require becomes a namespace import with the upstream API intact', (
     return nanoid.customAlphabet(nanoid.urlAlphabet)();
 }
 `;
-    const plugin = subStoreTransformPlugin();
-    const context = {
-        error(message) {
-            throw new Error(String(message));
-        },
-    };
-    const result = plugin.transform.call(context, source, TOKEN_ID);
-    assert.ok(result, 'expected token.js to be transformed');
-
-    const output = result.code;
+    const output = transformFixture(source, TOKEN_ID);
     const importMatch = output.match(
         /import \* as (\w+) from 'nanoid'; \/\/ __SUB_STORE_WORKERS_PATCH__NANOID_NAMESPACE_IMPORT__/,
     );
@@ -307,7 +299,7 @@ test('runtime Node-only transports remain unavailable without invoking require',
 test('direct builtin requires outside the runtime directory still fail closed', () => {
     assert.throws(
         () => transformFixture("export const path = require('path');", '/workspace/sub-store/backend/src/utils/path.js'),
-        /仍包含未替换的危险 require\/eval/,
+        /unsupported require\/eval for path/,
     );
 });
 
@@ -319,6 +311,51 @@ test('legacy eval requires outside runtime still use the Workers shim', () => {
         runInNewContext(output.replace('export default ', ''), { __fs_shim__: shim }),
         shim,
     );
+});
+
+test('processor replacement preserves declarations after the factory', async () => {
+    const source = `function createDynamicFunction(name, script, $arguments, $options) {
+    return { original: true };
+}
+export const trailing = 42;`;
+    const output = transformFixture(source, '/workspace/sub-store/backend/src/core/proxy-utils/processors/index.js');
+    assert.match(output, /__substore_workers_createDynamicFunction__/);
+    assert.doesNotMatch(output, /original: true/);
+    assert.equal((await importModule(output)).trailing, 42);
+});
+
+test('fingerprinting preserves lowercase s in wrapped PEM data and keeps upstream exports', async () => {
+    const source = `import rs from 'jsrsasign';
+export function generateFingerprint(caStr) { return rs.pemtohex(caStr); }
+export default { generateFingerprint };
+export const trailing = 42;`;
+    const output = transformFixture(source, '/workspace/sub-store/backend/src/utils/rs.js');
+    const fingerprint = await importModule(output);
+    const pem = '-----BEGIN CERTIFICATE-----\nYWJj\nZGVs\n-----END CERTIFICATE-----';
+    const expected = createHash('sha256').update('abcdel').digest('hex').match(/../g).join(':').toUpperCase();
+    assert.equal(fingerprint.generateFingerprint(pem), expected);
+    assert.equal(fingerprint.default.generateFingerprint, fingerprint.generateFingerprint);
+    assert.equal(fingerprint.trailing, 42);
+});
+
+test('required patches count only exact backend paths and reset at buildStart', () => {
+    const plugin = subStoreTransformPlugin();
+    const source = `const handlers = [];
+const req = {};
+if (blocked) { const res = Response(); }
+const res = Response(cors.headers);
+dispatch(method, url, i);
+function Response(corsHeaders = {}) { $done(response); }
+app.start = () => { dispatch($request); };`;
+    const id = '/workspace/sub-store/backend/src/vendor/express.js';
+    assert.equal(transformFixture(source, id.replace('/vendor/', '/test/vendor/'), plugin), source);
+    transformFixture(source, id, plugin);
+    transformFixture(source, id, plugin);
+    assert.throws(() => plugin.buildEnd.call(context), /express\.js expected one patch application, got 2/);
+    plugin.buildStart();
+    assert.doesNotThrow(() => plugin.buildEnd.call(context));
+    transformFixture(source, id, plugin);
+    assert.throws(() => plugin.buildEnd.call(context), /open-api\.js expected one patch application, got 0/);
 });
 
 test('buildEnd preserves an existing Rollup failure', () => {
@@ -341,6 +378,6 @@ test('buildEnd preserves an existing Rollup failure', () => {
     assert.equal(errorCalls, 0);
     assert.throws(
         () => plugin.buildEnd.call(context),
-        /必需补丁目标未进入构建图：express\.js/,
+        /vendor\/express\.js expected one patch application, got 0/,
     );
 });
