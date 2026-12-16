@@ -50,6 +50,9 @@ jobs:
       - name: Run QuickJS error regression tests
         run: node --test scripts/test-quickjs-errors.mjs
 
+      - name: Run frontend patch regression tests
+        run: pnpm run test:frontend-patch
+
       - name: Install backend dependencies
         run: pnpm run install:backend
 

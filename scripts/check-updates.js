@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getFrontendPatchFingerprint } from '../patches/frontend.js';
 
 const SUBSTORE_REPO = process.env.SUBSTORE_REPO || 'sub-store-org/Sub-Store';
 const FRONTEND_REPO = process.env.FRONTEND_REPO || 'sub-store-org/Sub-Store-Front-End';
@@ -138,8 +139,10 @@ async function main() {
     readLastVersion(lastFrontendPath),
   ]);
 
+  const frontendCacheKey = `${frontendVersion}+patch-${getFrontendPatchFingerprint()}`;
+
   console.log(`Current backend: ${backendVersion} (last: ${lastBackend})`);
-  console.log(`Current frontend: ${frontendVersion} (last: ${lastFrontend})`);
+  console.log(`Current frontend: ${frontendVersion} (cache key: ${frontendCacheKey}, last: ${lastFrontend})`);
 
   const deployToken = `ACTION_START_${RUN_ID}`;
   const deployBackend =
@@ -152,13 +155,14 @@ async function main() {
     deployFrontendNeeded = deployToken;
   } else if (DEPLOY_FRONTEND_MODE === 'skip') {
     deployFrontendNeeded = 'ACTION_HOLD';
-  } else if (frontendVersion !== lastFrontend) {
+  } else if (frontendCacheKey !== lastFrontend) {
     deployFrontendNeeded = deployToken;
   }
 
   await writeOutputs({
     backend_version: backendVersion,
     frontend_version: frontendVersion,
+    frontend_cache_key: frontendCacheKey,
     deploy_backend: deployBackend,
     deploy_frontend_needed: deployFrontendNeeded,
   });
