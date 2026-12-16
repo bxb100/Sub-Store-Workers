@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib';
 
 export const FRONTEND_PATCH_MARKER = '/* sub-store-workers:error-toast-layout */';
 export const SW_PATCH_MARKER = 'asset-cache-';
-const SW_PATCH_VERSION = 'sw-cache-v1';
+const SW_PATCH_VERSION = 'sw-cache-v2';
 
 const REQUIRED_CSS_MARKERS = [
     '--toastify-toast-width',
@@ -40,6 +40,11 @@ export const ERROR_TOAST_CSS = `${FRONTEND_PATCH_MARKER}
 }
 .Toastify__toast--error .Toastify__toast-icon {
   margin-top: 2px;
+}
+.Toastify__toast--error .Toastify__close-button {
+  left: 0;
+  bottom: 0;
+  margin: 6px 2px 0 6px;
 }
 @media only screen and (min-width: 481px) {
   .Toastify__toast-container:has(.Toastify__toast--error) {
@@ -118,12 +123,12 @@ export function patchServiceWorker(swSource, mainCssRevision) {
         'runtime asset-cache name',
     );
 
-    const cleanupSnippet = `,self.addEventListener("activate",t=>{t.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>(key==="asset-cache"||key.startsWith(${JSON.stringify(SW_PATCH_MARKER)}))&&key!==${JSON.stringify(assetCacheName)}).map(key=>caches.delete(key)))))})`;
+    const lifecycleSnippet = `,self.addEventListener("install",t=>{t.waitUntil(self.skipWaiting())}),self.addEventListener("activate",t=>{t.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(key=>(key==="asset-cache"||key.startsWith(${JSON.stringify(SW_PATCH_MARKER)}))&&key!==${JSON.stringify(assetCacheName)}).map(key=>caches.delete(key)))),self.clients.claim()]))})`;
 
     code = replaceSingle(
         code,
         /(\b[A-Za-z_$][\w$]*\.cleanupOutdatedCaches\(\))/g,
-        (_, call) => `${call}${cleanupSnippet}`,
+        (_, call) => `${call}${lifecycleSnippet}`,
         'cleanupOutdatedCaches() call',
     );
 

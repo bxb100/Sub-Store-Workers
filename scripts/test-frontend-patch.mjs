@@ -37,6 +37,7 @@ test('patchFrontendCss appends adaptive width and scrollable error toast rules',
     assert.ok(patched.includes('overflow-y: auto;'));
     assert.ok(patched.includes('overscroll-behavior: contain;'));
     assert.ok(patched.includes('@supports (height: 100dvh)'));
+    assert.ok(patched.includes('.Toastify__toast--error .Toastify__close-button'));
 });
 
 test('patchFrontendCss throws if already patched or missing Toastify markers', () => {
@@ -60,6 +61,8 @@ test('patchServiceWorker updates css/main.css revision, bumps asset-cache, and c
     const registeredRoutes = [];
     let precachedEntries = [];
     let cleanupCalls = 0;
+    let skipWaitingCalls = 0;
+    let claimCalls = 0;
 
     const workboxMock = {
         precacheAndRoute(entries) {
@@ -91,7 +94,14 @@ test('patchServiceWorker updates css/main.css revision, bumps asset-cache, and c
                 if (!listeners.has(type)) listeners.set(type, []);
                 listeners.get(type).push(fn);
             },
-            skipWaiting() {},
+            async skipWaiting() {
+                skipWaitingCalls += 1;
+            },
+            clients: {
+                async claim() {
+                    claimCalls += 1;
+                },
+            },
         },
         caches: {
             async keys() {
@@ -115,6 +125,17 @@ test('patchServiceWorker updates css/main.css revision, bumps asset-cache, and c
     assert.equal(cssEntry.revision, revision);
     assert.equal(registeredRoutes[0].strategy.opts.cacheName, assetCacheName);
 
+    const installHandlers = listeners.get('install') ?? [];
+    assert.equal(installHandlers.length, 1);
+    const installPending = [];
+    installHandlers[0]({
+        waitUntil(promise) {
+            installPending.push(promise);
+        },
+    });
+    await Promise.all(installPending);
+    assert.equal(skipWaitingCalls, 1);
+
     const activateHandlers = listeners.get('activate') ?? [];
     assert.equal(activateHandlers.length, 1);
 
@@ -126,6 +147,7 @@ test('patchServiceWorker updates css/main.css revision, bumps asset-cache, and c
     });
     await Promise.all(pending);
 
+    assert.equal(claimCalls, 1);
     assert.deepEqual(deletedCaches.sort(), ['asset-cache', 'asset-cache-00000000']);
 });
 
